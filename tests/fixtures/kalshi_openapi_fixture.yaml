@@ -1,0 +1,50 @@
+openapi: 3.0.0
+info:
+  title: Fixture spec — mimics Kalshi's real shape closely enough to test
+    the diff logic without needing live network access.
+  version: 1.0.0
+paths:
+  /markets:
+    get:
+      summary: Get Markets
+  /events:
+    get:
+      summary: Get Events
+  /events/multivariate:
+    get:
+      summary: Get Multivariate Events
+  /series:
+    get:
+      summary: Get Series List
+  /search/tags_by_categories:
+    get:
+      summary: Get Categories
+  /markets/{ticker}/orderbook:
+    get:
+      summary: Get Market Orderbook
+  /markets/candlesticks:
+    get:
+      summary: Get Candlesticks (batch)
+  /markets/orderbooks:
+    get:
+      summary: Get Orderbooks (batch)
+  /markets/trades:
+    get:
+      summary: Get Public Trades
+  /series/{series_ticker}/markets/{ticker}/candlesticks:
+    get:
+      summary: Get Market Candlesticks (per-market)
+  /markets/{ticker}:
+    get:
+      summary: Get Market (single read — triaged out of scope, bulk-covered by /markets)
+  /markets/{ticker}/liquidity:
+    get:
+      summary: >-
+        Hypothetical NEW market-data endpoint — stands in for surface Kalshi
+        might ship later: in scope, not captured, matched by no out-of-scope
+        pattern, so it must surface as a genuine gap (the CI-catches-drift case).
+  /portfolio/orders:
+    get:
+      summary: Get Orders
+    post:
+      summary: Create Order

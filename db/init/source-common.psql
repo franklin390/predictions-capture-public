@@ -1,0 +1,315 @@
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+CREATE SCHEMA raw;
+CREATE SCHEMA restricted_raw;
+CREATE SCHEMA operations;
+CREATE SCHEMA compliance;
+CREATE SCHEMA analytics;
+CREATE SCHEMA reference_data;
+
+CREATE TABLE operations.capture_runs (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'failed', 'stale')),
+    trigger TEXT NOT NULL DEFAULT 'manual',
+    error TEXT
+);
+
+CREATE TABLE operations.endpoint_runs (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    capture_run_id BIGINT REFERENCES operations.capture_runs(_id),
+    endpoint TEXT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    heartbeated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at TIMESTAMPTZ,
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'failed', 'stale')),
+    rows_written BIGINT NOT NULL DEFAULT 0,
+    error TEXT
+);
+CREATE INDEX endpoint_runs_endpoint_started_idx ON operations.endpoint_runs (endpoint, started_at DESC);
+CREATE INDEX endpoint_runs_open_idx ON operations.endpoint_runs (heartbeated_at) WHERE finished_at IS NULL;
+
+CREATE TABLE operations.capture_tasks (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    endpoint_key TEXT NOT NULL,
+    resource_key TEXT NOT NULL DEFAULT '',
+    request_parameters JSONB NOT NULL DEFAULT '{}'::jsonb,
+    checkpoint JSONB NOT NULL DEFAULT '{}'::jsonb,
+    request_sha256 TEXT NOT NULL,
+    priority SMALLINT NOT NULL DEFAULT 100,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'leased', 'succeeded', 'failed', 'disabled')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    last_attempt_at TIMESTAMPTZ,
+    last_success_at TIMESTAMPTZ,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    lease_owner TEXT,
+    lease_expires_at TIMESTAMPTZ,
+    last_error TEXT,
+    UNIQUE (endpoint_key, resource_key, request_sha256)
+);
+CREATE INDEX capture_tasks_ready_idx ON operations.capture_tasks (priority, next_attempt_at, _id)
+    WHERE status IN ('pending', 'failed', 'succeeded');
+CREATE INDEX capture_tasks_lease_idx ON operations.capture_tasks (lease_expires_at)
+    WHERE status = 'leased';
+
+CREATE TABLE operations.fanout_checkpoints (
+    parent_endpoint_key TEXT PRIMARY KEY,
+    last_response_id BIGINT NOT NULL DEFAULT 0,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE operations.projection_checkpoint (
+    only_row BOOLEAN PRIMARY KEY DEFAULT true CHECK (only_row),
+    last_response_id BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO operations.projection_checkpoint (only_row, last_response_id)
+VALUES (true, 0);
+COMMENT ON TABLE operations.projection_checkpoint IS 'Watermark for projecting preserved endpoint responses.';
+
+
+CREATE TABLE operations.http_requests (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    endpoint_run_id BIGINT NOT NULL REFERENCES operations.endpoint_runs(_id),
+    endpoint TEXT NOT NULL,
+    page_cursor TEXT,
+    attempt SMALLINT NOT NULL DEFAULT 1 CHECK (attempt > 0),
+    http_status SMALLINT,
+    duration_ms INTEGER CHECK (duration_ms >= 0),
+    response_bytes BIGINT CHECK (response_bytes >= 0),
+    records_persisted BIGINT NOT NULL DEFAULT 0 CHECK (records_persisted >= 0),
+    error TEXT
+);
+CREATE INDEX http_requests_run_idx ON operations.http_requests (endpoint_run_id, _stored_at DESC);
+CREATE INDEX http_requests_endpoint_idx ON operations.http_requests (endpoint, _stored_at DESC);
+
+CREATE TABLE operations.endpoint_registry (
+    endpoint TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    method TEXT NOT NULL DEFAULT 'GET',
+    capture_decision TEXT NOT NULL CHECK (capture_decision IN ('captured', 'revisit', 'out_of_scope')),
+    decision_reason TEXT NOT NULL,
+    documented_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE compliance.detections (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    source TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    jurisdiction TEXT NOT NULL,
+    classification TEXT NOT NULL,
+    matched_entities JSONB NOT NULL,
+    raw_ref BIGINT,
+    detected_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX detections_lookup_idx ON compliance.detections (source, market_id, detected_at DESC);
+CREATE INDEX detections_classification_idx ON compliance.detections (jurisdiction, classification, detected_at DESC);
+
+CREATE TABLE compliance.evidence_packages (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    source TEXT NOT NULL,
+    market_id TEXT NOT NULL,
+    jurisdiction TEXT NOT NULL,
+    classification TEXT NOT NULL,
+    package_sha256 TEXT NOT NULL,
+    generated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    package_json JSONB NOT NULL
+);
+CREATE INDEX evidence_packages_lookup_idx ON compliance.evidence_packages (source, market_id, generated_at DESC);
+
+COMMENT ON SCHEMA raw IS 'Append-only, untouched API payloads for this source.';
+COMMENT ON SCHEMA restricted_raw IS 'Append-only restricted API payloads; not available to standard BI or dashboard readers.';
+COMMENT ON SCHEMA operations IS 'Capture execution, endpoint health, HTTP telemetry and coverage registry.';
+COMMENT ON SCHEMA compliance IS 'Derived classifications and frozen evidence generated from stored data.';
+COMMENT ON SCHEMA analytics IS 'Read-only views for API, dashboard, SQL clients and BI.';
+COMMENT ON SCHEMA reference_data IS 'Versioned reference lists used by source-specific processing.';
+COMMENT ON COLUMN operations.capture_runs._stored_at IS 'Timestamp when this operational record was persisted.';
+COMMENT ON COLUMN operations.endpoint_runs.heartbeated_at IS 'Last progress signal; stale jobs are derived from this value.';
+COMMENT ON TABLE operations.capture_tasks IS 'Durable, lease-based work queue for safe resumable endpoint collection.';
+COMMENT ON COLUMN operations.capture_tasks.endpoint_key IS 'Stable registry key for the endpoint operation to invoke.';
+COMMENT ON COLUMN operations.capture_tasks.resource_key IS 'Non-secret parent resource identifier used to fan out a parameterized endpoint.';
+COMMENT ON COLUMN operations.capture_tasks.request_parameters IS 'Canonical non-secret request parameters for this task.';
+COMMENT ON COLUMN operations.capture_tasks.checkpoint IS 'Durable opaque pagination or fan-out continuation state; never contains credentials.';
+COMMENT ON COLUMN operations.capture_tasks.request_sha256 IS 'SHA-256 of canonical task request identity, used to deduplicate enqueued work.';
+COMMENT ON COLUMN operations.capture_tasks.priority IS 'Lower values are leased before higher values.';
+COMMENT ON COLUMN operations.capture_tasks.status IS 'Lifecycle state of the durable capture task.';
+COMMENT ON COLUMN operations.capture_tasks.attempt_count IS 'Number of lease attempts made for this task.';
+COMMENT ON COLUMN operations.capture_tasks.last_attempt_at IS 'Timestamp when a worker last leased this task.';
+COMMENT ON COLUMN operations.capture_tasks.last_success_at IS 'Timestamp when this task last completed successfully.';
+COMMENT ON COLUMN operations.capture_tasks.next_attempt_at IS 'Earliest timestamp at which the task may be leased again.';
+COMMENT ON COLUMN operations.capture_tasks.lease_owner IS 'Opaque worker identity currently holding the temporary lease.';
+COMMENT ON COLUMN operations.capture_tasks.lease_expires_at IS 'Lease expiry; abandoned leases are reclaimable after this time.';
+COMMENT ON COLUMN operations.capture_tasks.last_error IS 'Most recent sanitized failure message for this task.';
+COMMENT ON TABLE operations.fanout_checkpoints IS 'Per-parent raw-response watermark used to derive child capture tasks exactly once.';
+COMMENT ON COLUMN operations.fanout_checkpoints.parent_endpoint_key IS 'Raw endpoint whose preserved responses supply fan-out identifiers.';
+COMMENT ON COLUMN operations.fanout_checkpoints.last_response_id IS 'Highest raw.endpoint_responses identifier fully converted into child tasks.';
+COMMENT ON COLUMN operations.fanout_checkpoints._stored_at IS 'Timestamp when the fan-out checkpoint was first persisted.';
+COMMENT ON COLUMN operations.fanout_checkpoints.updated_at IS 'Timestamp when the fan-out watermark last advanced.';
+COMMENT ON COLUMN operations.http_requests.page_cursor IS 'Opaque upstream cursor or page marker used for this request.';
+COMMENT ON COLUMN compliance.detections.raw_ref IS 'Identifier of the raw record that produced the classification.';
+COMMENT ON COLUMN compliance.evidence_packages.package_sha256 IS 'SHA-256 over the frozen evidence package payload.';
+
+-- Universal, append-only preservation layer. Unlike resource-specific tables,
+-- this accepts every public response shape, including non-JSON media types.
+CREATE TABLE raw.endpoint_responses (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    _observed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    _run_id BIGINT REFERENCES operations.endpoint_runs(_id),
+    endpoint_key TEXT NOT NULL,
+    request_url TEXT NOT NULL,
+    request_parameters JSONB NOT NULL DEFAULT '{}'::jsonb,
+    request_sha256 TEXT NOT NULL,
+    http_status SMALLINT NOT NULL,
+    response_content_type TEXT,
+    response_headers JSONB NOT NULL DEFAULT '{}'::jsonb,
+    payload_bytes BYTEA NOT NULL,
+    payload_json JSONB,
+    payload_sha256 TEXT NOT NULL,
+    payload_schema_fingerprint TEXT,
+    contract_version TEXT NOT NULL DEFAULT 'unclassified',
+    is_quarantined BOOLEAN NOT NULL DEFAULT false,
+    quarantine_reason TEXT
+);
+CREATE INDEX endpoint_responses_endpoint_time_idx ON raw.endpoint_responses (endpoint_key, _stored_at DESC);
+CREATE INDEX endpoint_responses_run_idx ON raw.endpoint_responses (_run_id, _stored_at DESC);
+CREATE INDEX endpoint_responses_time_brin_idx ON raw.endpoint_responses USING BRIN (_stored_at);
+CREATE INDEX endpoint_responses_json_gin_idx ON raw.endpoint_responses USING GIN (payload_json jsonb_path_ops);
+
+CREATE TABLE operations.projected_responses (
+    response_id BIGINT PRIMARY KEY REFERENCES raw.endpoint_responses (_id),
+    projected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    disposition TEXT NOT NULL DEFAULT 'projected' CHECK (disposition IN ('projected', 'unsupported', 'legacy')),
+    projector_version INTEGER NOT NULL DEFAULT 1 CHECK (projector_version > 0)
+);
+COMMENT ON TABLE operations.projected_responses IS 'Responses processed by the projection worker, recorded atomically with projected rows.';
+
+CREATE TABLE restricted_raw.endpoint_responses (LIKE raw.endpoint_responses INCLUDING DEFAULTS INCLUDING IDENTITY INCLUDING CONSTRAINTS);
+CREATE INDEX restricted_endpoint_responses_endpoint_time_idx ON restricted_raw.endpoint_responses (endpoint_key, _stored_at DESC);
+CREATE INDEX restricted_endpoint_responses_run_idx ON restricted_raw.endpoint_responses (_run_id, _stored_at DESC);
+CREATE INDEX restricted_endpoint_responses_time_brin_idx ON restricted_raw.endpoint_responses USING BRIN (_stored_at);
+CREATE INDEX restricted_endpoint_responses_json_gin_idx ON restricted_raw.endpoint_responses USING GIN (payload_json jsonb_path_ops);
+
+CREATE TABLE operations.contract_snapshots (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    endpoint_key TEXT NOT NULL,
+    source_url TEXT,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('openapi', 'documentation', 'probe')),
+    contract_json JSONB NOT NULL,
+    contract_sha256 TEXT NOT NULL,
+    contract_fingerprint TEXT NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX contract_snapshots_endpoint_time_idx ON operations.contract_snapshots (endpoint_key, observed_at DESC);
+
+CREATE TABLE operations.contract_changes (
+    _id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    endpoint_key TEXT NOT NULL,
+    previous_snapshot_id BIGINT REFERENCES operations.contract_snapshots(_id),
+    current_snapshot_id BIGINT NOT NULL REFERENCES operations.contract_snapshots(_id),
+    change_kind TEXT NOT NULL CHECK (change_kind IN ('added', 'removed', 'additive', 'compatible', 'suspected', 'breaking', 'unavailable')),
+    severity TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
+    change_summary TEXT NOT NULL,
+    change_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    detected_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    triage_status TEXT NOT NULL DEFAULT 'open' CHECK (triage_status IN ('open', 'acknowledged', 'resolved', 'ignored'))
+);
+CREATE INDEX contract_changes_endpoint_time_idx ON operations.contract_changes (endpoint_key, detected_at DESC);
+CREATE INDEX contract_changes_open_idx ON operations.contract_changes (triage_status, severity, detected_at DESC) WHERE triage_status = 'open';
+
+ALTER TABLE operations.endpoint_registry
+    ADD COLUMN path_template TEXT,
+    ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public',
+    ADD COLUMN mutability TEXT NOT NULL DEFAULT 'read_only' CHECK (mutability IN ('read_only', 'mutating', 'unknown')),
+    ADD COLUMN authentication TEXT NOT NULL DEFAULT 'none',
+    ADD COLUMN parameter_contract JSONB NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN response_media_types JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ADD COLUMN pagination_contract JSONB NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN parent_endpoint_key TEXT,
+    ADD COLUMN cadence_seconds INTEGER CHECK (cadence_seconds > 0),
+    ADD COLUMN documentation_url TEXT,
+    ADD COLUMN documentation_sha256 TEXT,
+    ADD COLUMN documentation_confidence TEXT NOT NULL DEFAULT 'documented' CHECK (documentation_confidence IN ('authoritative', 'documented', 'observed', 'unknown')),
+    ADD COLUMN data_classification TEXT NOT NULL DEFAULT 'public' CHECK (data_classification IN ('public', 'restricted_financial', 'restricted_identity', 'restricted_unknown')),
+    ADD COLUMN execution_scope TEXT NOT NULL DEFAULT 'public' CHECK (execution_scope IN ('public', 'restricted')),
+    ADD COLUMN last_seen_at TIMESTAMPTZ,
+    ADD COLUMN last_change_at TIMESTAMPTZ;
+
+CREATE TABLE operations.endpoint_execution_strategies (
+    endpoint_key TEXT PRIMARY KEY REFERENCES operations.endpoint_registry(endpoint) ON DELETE CASCADE,
+    _stored_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    strategy_kind TEXT NOT NULL CHECK (strategy_kind IN (
+        'poll', 'fanout', 'parameterized_get', 'signed_get', 'restricted_social',
+        'restricted_get', 'inventory_only'
+    )),
+    readiness TEXT NOT NULL CHECK (readiness IN (
+        'ready', 'blocked_configuration', 'blocked_discovery', 'blocked_query_seed',
+        'blocked_adapter', 'inventory_only'
+    )),
+    storage_schema TEXT NOT NULL CHECK (storage_schema IN ('raw', 'restricted_raw')),
+    required_inputs JSONB NOT NULL DEFAULT '[]'::jsonb,
+    parent_endpoint_keys JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rationale TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX endpoint_execution_strategies_readiness_idx
+    ON operations.endpoint_execution_strategies (readiness, strategy_kind, updated_at DESC);
+
+COMMENT ON TABLE raw.endpoint_responses IS 'Universal append-only envelope preserving every captured endpoint response without imposing a fixed upstream schema.';
+COMMENT ON TABLE restricted_raw.endpoint_responses IS 'Universal append-only envelope for restricted financial, account, identity and unknown-sensitivity read responses.';
+COMMENT ON COLUMN raw.endpoint_responses._id IS 'Surrogate identifier of this immutable locally stored response.';
+COMMENT ON COLUMN raw.endpoint_responses._stored_at IS 'Timestamp when this response envelope was committed to PostgreSQL.';
+COMMENT ON COLUMN raw.endpoint_responses._observed_at IS 'Timestamp when the capture client received the upstream response.';
+COMMENT ON COLUMN raw.endpoint_responses._run_id IS 'Endpoint execution that requested and persisted this response.';
+COMMENT ON COLUMN raw.endpoint_responses.endpoint_key IS 'Stable source-local registry key for the invoked endpoint operation.';
+COMMENT ON COLUMN raw.endpoint_responses.request_url IS 'Fully resolved upstream URL requested by the capture client, excluding credentials.';
+COMMENT ON COLUMN raw.endpoint_responses.request_parameters IS 'Canonicalized non-secret request parameters used to reproduce this read.';
+COMMENT ON COLUMN raw.endpoint_responses.request_sha256 IS 'SHA-256 over canonical method, URL and non-secret request parameters.';
+COMMENT ON COLUMN raw.endpoint_responses.http_status IS 'HTTP response status code returned by the upstream endpoint.';
+COMMENT ON COLUMN raw.endpoint_responses.response_content_type IS 'Upstream response media type after stripping optional parameters.';
+COMMENT ON COLUMN raw.endpoint_responses.response_headers IS 'Allow-listed upstream response headers retained for contract diagnostics.';
+COMMENT ON COLUMN raw.endpoint_responses.payload_bytes IS 'Exact response body bytes preserved before parsing or projection.';
+COMMENT ON COLUMN raw.endpoint_responses.payload_json IS 'Parsed JSON response when the body is valid JSON; null for other media types.';
+COMMENT ON COLUMN raw.endpoint_responses.payload_sha256 IS 'SHA-256 digest of payload_bytes used for integrity and deduplication analysis.';
+COMMENT ON COLUMN raw.endpoint_responses.payload_schema_fingerprint IS 'Deterministic structural fingerprint of the observed JSON shape, if parseable.';
+COMMENT ON COLUMN raw.endpoint_responses.contract_version IS 'Registry or observed contract version assigned at capture time.';
+COMMENT ON COLUMN raw.endpoint_responses.is_quarantined IS 'True when a shape or operational anomaly requires adapter review.';
+COMMENT ON COLUMN raw.endpoint_responses.quarantine_reason IS 'Machine-readable explanation for quarantining this otherwise preserved response.';
+COMMENT ON TABLE operations.contract_snapshots IS 'Versioned source documentation and observed contract snapshots used for change detection.';
+COMMENT ON TABLE operations.contract_changes IS 'Auditable normalized differences between endpoint contract snapshots.';
+COMMENT ON COLUMN operations.endpoint_registry.path_template IS 'Normalized upstream path template independent of concrete resource identifiers.';
+COMMENT ON COLUMN operations.endpoint_registry.visibility IS 'Observed access visibility, such as public or authenticated.';
+COMMENT ON COLUMN operations.endpoint_registry.mutability IS 'Safety classification: read_only operations may be invoked; mutating operations are inventory-only.';
+COMMENT ON COLUMN operations.endpoint_registry.authentication IS 'Authentication requirement observed in documentation or live safe probe.';
+COMMENT ON COLUMN operations.endpoint_registry.parameter_contract IS 'Versioned normalized description of accepted request parameters and their requirements.';
+COMMENT ON COLUMN operations.endpoint_registry.response_media_types IS 'Known response media types declared or observed for this operation.';
+COMMENT ON COLUMN operations.endpoint_registry.pagination_contract IS 'Normalized pagination mechanism, cursor fields and page limits for this operation.';
+COMMENT ON COLUMN operations.endpoint_registry.parent_endpoint_key IS 'Registry key supplying identifiers required to fan out this endpoint.';
+COMMENT ON COLUMN operations.endpoint_registry.cadence_seconds IS 'Configured minimum interval in seconds between successful collection attempts.';
+COMMENT ON COLUMN operations.endpoint_registry.documentation_url IS 'Primary documentation or specification URL that describes this endpoint.';
+COMMENT ON COLUMN operations.endpoint_registry.documentation_sha256 IS 'Hash of the normalized source document used for change comparison.';
+COMMENT ON COLUMN operations.endpoint_registry.documentation_confidence IS 'Reliability level of the endpoint documentation baseline.';
+COMMENT ON COLUMN operations.endpoint_registry.data_classification IS 'Sensitivity classification governing restricted storage and access control for this endpoint response.';
+COMMENT ON COLUMN operations.endpoint_registry.execution_scope IS 'Collector scope used to run this endpoint: public or restricted.';
+COMMENT ON COLUMN operations.endpoint_registry.last_seen_at IS 'Latest time this operation was confirmed in source documentation or safe probe.';
+COMMENT ON COLUMN operations.endpoint_registry.last_change_at IS 'Latest time a material contract change was recorded for this operation.';
+COMMENT ON TABLE operations.endpoint_execution_strategies IS 'Versioned local execution readiness for each documented endpoint; distinguishes registry eligibility from a request that can safely run now.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.endpoint_key IS 'Stable endpoint registry key this strategy governs.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies._stored_at IS 'Timestamp when this endpoint strategy row was first stored.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.strategy_kind IS 'Collector pattern: poll, fanout, parameterized, signed, restricted social, restricted generic or inventory-only.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.readiness IS 'Current safe execution state; blocked states identify missing configuration, discovery, query seed or adapter.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.storage_schema IS 'Raw response schema selected from the endpoint sensitivity classification.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.required_inputs IS 'Non-secret prerequisites, including configuration flags, credentials by name, path identifiers and query seeds.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.parent_endpoint_keys IS 'Documented parent endpoints whose preserved responses can supply required identifiers.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.rationale IS 'Human-readable reason for the selected strategy and readiness.';
+COMMENT ON COLUMN operations.endpoint_execution_strategies.updated_at IS 'Timestamp when a synchronizer last recomputed this local strategy.';

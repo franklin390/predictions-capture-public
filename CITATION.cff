@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "Para citar este software, use os dados abaixo."
+type: software
+title: "Predictions Capture"
+authors:
+  - family-names: "Ferreira"
+    given-names: "Franklin"
+license: MIT
+repository-code: "https://github.com/franklin390/predictions-capture-public"

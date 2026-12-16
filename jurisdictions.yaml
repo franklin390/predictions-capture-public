@@ -1,0 +1,74 @@
+# Example terms for the detection engine. Categories are rule labels, not legal conclusions.
+# Review and adapt the list and any legal basis for your use; matches require human assessment.
+
+jurisdictions:
+  BR:
+    name: Brazil
+    basis: ""
+    entities:
+      - name: "Lula"
+        aliases: ["Luiz Inácio Lula da Silva", "Lula da Silva"]
+        category: prohibited
+        theme: politics
+      - name: "Bolsonaro"
+        aliases: ["Jair Bolsonaro"]
+        category: prohibited
+        theme: politics
+      - name: "Brazilian election"
+        aliases: ["Brazil election", "Brazil presidential", "Brazilian presidential election", "Brazil's presidential", "eleição presidencial", "eleições brasileiras"]
+        category: prohibited
+        theme: politics
+      - name: "Brazilian legislative election"
+        aliases: ["Brazil Senate Election", "Brazilian Senate election", "Brazil Chamber of Deputies", "Brazilian Chamber of Deputies"]
+        category: prohibited
+        theme: politics
+      - name: "Tarcísio"
+        aliases: ["Tarcísio de Freitas"]
+        category: prohibited
+        theme: politics
+
+      - name: "Brasileirão"
+        aliases: ["Campeonato Brasileiro", "Brazilian Serie A", "Brazilian championship"]
+        category: prohibited
+        theme: football
+      - name: "Flamengo"
+        category: prohibited
+        theme: football
+      - name: "Palmeiras"
+        category: prohibited
+        theme: football
+      - name: "Seleção"
+        aliases: ["Brazil national team", "Seleção Brasileira"]
+        category: prohibited
+        theme: football
+
+      - name: "FURIA"
+        category: prohibited
+        theme: esports
+      - name: "LOUD"
+        category: review        # also an English word — needs context to confirm
+        theme: esports
+      - name: "paiN Gaming"
+        aliases: ["paiN"]
+        category: prohibited
+        theme: esports
+      - name: "MIBR"
+        aliases: ["Made in Brazil"]
+        category: prohibited
+        theme: esports
+
+      - name: "Ibovespa"
+        aliases: ["Bovespa", "IBOV"]
+        category: financial-referential
+        theme: financial
+      - name: "Selic"
+        aliases: ["Selic rate", "taxa Selic"]
+        category: financial-referential
+        theme: financial
+      - name: "Real"
+        aliases: ["Brazilian Real", "USD/BRL", "BRL"]
+        category: review        # "Real" is highly ambiguous on its own
+        theme: financial
+      - name: "Copom"
+        category: financial-referential
+        theme: financial

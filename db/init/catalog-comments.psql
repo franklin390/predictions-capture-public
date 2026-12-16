@@ -1,0 +1,92 @@
+DO $$
+DECLARE
+    item RECORD;
+    description TEXT;
+BEGIN
+    FOR item IN
+        SELECT n.nspname AS schema_name, c.relname AS table_name, a.attname AS column_name
+        FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = a.attnum
+        WHERE n.nspname IN ('raw', 'restricted_raw', 'operations', 'compliance', 'analytics', 'reference_data')
+          AND c.relkind IN ('r', 'p', 'v', 'm')
+          AND a.attnum > 0 AND NOT a.attisdropped AND d.description IS NULL
+    LOOP
+        description := CASE item.column_name
+            WHEN '_id' THEN 'Locally generated immutable surrogate identifier for this record.'
+            WHEN '_stored_at' THEN 'Timestamp when this record was persisted in the local PostgreSQL database.'
+            WHEN '_observed_at' THEN 'Timestamp when the capture client observed the upstream response.'
+            WHEN '_source_updated_at' THEN 'Timestamp claimed by the upstream source for its latest update, when provided.'
+            WHEN '_run_id' THEN 'Endpoint execution identifier responsible for persisting this record.'
+            WHEN '_request_id' THEN 'HTTP request telemetry identifier associated with this stored record, when available.'
+            WHEN '_payload_sha256' THEN 'SHA-256 digest of the canonical JSON payload used for integrity verification.'
+            WHEN '_schema_version' THEN 'Local projection schema version used when this record was persisted.'
+            WHEN '_payload' THEN 'Untouched JSON payload returned by the upstream source for this resource.'
+            WHEN 'ticker' THEN 'Upstream Kalshi ticker identifying the market, series or contract represented by this response.'
+            WHEN 'event_ticker' THEN 'Upstream Kalshi event ticker associated with this event or market.'
+            WHEN 'series_ticker' THEN 'Upstream Kalshi series ticker associated with this response.'
+            WHEN 'condition_id' THEN 'Polymarket condition identifier associated with this Gamma market response.'
+            WHEN 'event_id' THEN 'Polymarket Gamma event identifier associated with this event response.'
+            WHEN 'series_id' THEN 'Polymarket source series identifier associated with this series response.'
+            WHEN 'token_id' THEN 'Polymarket ERC-1155 CLOB token identifier used for this book or price-history response.'
+            WHEN 'trade_id' THEN 'Upstream Kalshi public trade identifier.'
+            WHEN 'category' THEN 'Upstream category value supplied for the captured series or reference entity.'
+            WHEN 'is_multivariate' THEN 'Whether the Kalshi event originated from the multivariate event discovery operation.'
+            WHEN 'period_interval' THEN 'Upstream candlestick aggregation interval requested or returned for this response.'
+            WHEN 'fidelity' THEN 'Upstream Polymarket price-history fidelity parameter used for this response.'
+            WHEN 'start_ts' THEN 'Inclusive upstream time-window start expressed as Unix timestamp, when applicable.'
+            WHEN 'end_ts' THEN 'Inclusive upstream time-window end expressed as Unix timestamp, when applicable.'
+            WHEN 'capture_run_id' THEN 'Parent capture run grouping related endpoint executions.'
+            WHEN 'endpoint' THEN 'Endpoint operation name recorded for execution or HTTP telemetry.'
+            WHEN 'started_at' THEN 'Timestamp when this operation started.'
+            WHEN 'heartbeated_at' THEN 'Most recent progress timestamp recorded while this operation was running.'
+            WHEN 'finished_at' THEN 'Timestamp when this operation completed or failed.'
+            WHEN 'status' THEN 'Lifecycle state recorded for this capture or endpoint execution.'
+            WHEN 'trigger' THEN 'Mechanism that initiated this capture run, such as manual or scheduled.'
+            WHEN 'error' THEN 'Sanitized operational error message, if the operation failed.'
+            WHEN 'rows_written' THEN 'Number of source records or response envelopes persisted by this endpoint execution.'
+            WHEN 'endpoint_run_id' THEN 'Endpoint execution to which this HTTP request telemetry belongs.'
+            WHEN 'page_cursor' THEN 'Opaque upstream pagination cursor or page marker used by this HTTP request.'
+            WHEN 'attempt' THEN 'One-based retry attempt number for this HTTP request.'
+            WHEN 'http_status' THEN 'HTTP status code recorded for this request or universal response envelope.'
+            WHEN 'duration_ms' THEN 'End-to-end upstream HTTP request duration in milliseconds.'
+            WHEN 'response_bytes' THEN 'Number of response body bytes received from the upstream service.'
+            WHEN 'records_persisted' THEN 'Number of resource records persisted from this HTTP response.'
+            WHEN 'host' THEN 'Upstream hostname serving the registered endpoint operation.'
+            WHEN 'method' THEN 'HTTP method declared for the registered endpoint operation.'
+            WHEN 'capture_decision' THEN 'Current decision governing whether this endpoint is captured, pending review or not executable.'
+            WHEN 'data_classification' THEN 'Sensitivity classification governing restricted storage and access control for this endpoint response.'
+            WHEN 'execution_scope' THEN 'Collector scope used to run this endpoint: public or restricted.'
+            WHEN 'decision_reason' THEN 'Human-readable rationale for the endpoint capture decision.'
+            WHEN 'documented_at' THEN 'Timestamp when this endpoint registry entry was documented or refreshed.'
+            WHEN 'source' THEN 'Capture source namespace that produced this derived compliance record.'
+            WHEN 'market_id' THEN 'Source-specific market identifier associated with this compliance record.'
+            WHEN 'jurisdiction' THEN 'Jurisdiction code or name used for the classification decision.'
+            WHEN 'classification' THEN 'Compliance classification assigned by the detection workflow.'
+            WHEN 'matched_entities' THEN 'Structured reference entities that caused this classification to be emitted.'
+            WHEN 'raw_ref' THEN 'Identifier of the raw source record used as evidence for this detection.'
+            WHEN 'detected_at' THEN 'Timestamp when the classification was calculated.'
+            WHEN 'package_sha256' THEN 'SHA-256 digest of the frozen evidence package.'
+            WHEN 'generated_at' THEN 'Timestamp when the evidence package was generated.'
+            WHEN 'package_json' THEN 'Frozen structured evidence package payload.'
+            ELSE format('Application-defined %s field for %s.%s; consult the table comment and endpoint registry for source semantics.', item.column_name, item.schema_name, item.table_name)
+        END;
+        EXECUTE format('COMMENT ON COLUMN %I.%I.%I IS %L', item.schema_name, item.table_name, item.column_name, description);
+    END LOOP;
+END $$;
+
+CREATE OR REPLACE FUNCTION operations.undocumented_columns()
+RETURNS TABLE(schema_name TEXT, relation_name TEXT, column_name TEXT)
+LANGUAGE sql STABLE AS $$
+    SELECT n.nspname::text, c.relname::text, a.attname::text
+    FROM pg_attribute a
+    JOIN pg_class c ON c.oid = a.attrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    LEFT JOIN pg_description d ON d.objoid = c.oid AND d.objsubid = a.attnum
+    WHERE n.nspname IN ('raw', 'restricted_raw', 'operations', 'compliance', 'analytics', 'reference_data')
+      AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND a.attnum > 0 AND NOT a.attisdropped
+      AND COALESCE(btrim(d.description), '') = '';
+$$;
+COMMENT ON FUNCTION operations.undocumented_columns() IS 'Returns application relation columns that lack a PostgreSQL comment; bootstrap and CI require no rows.';

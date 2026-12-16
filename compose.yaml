@@ -1,0 +1,72 @@
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      # `predictions` is the PostgreSQL instance. The init scripts create its
+      # two logical databases: kalshi and polymarket.
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      KALSHI_APP_PASSWORD: ${KALSHI_APP_PASSWORD:-kalshi_app_dev}
+      POLYMARKET_APP_PASSWORD: ${POLYMARKET_APP_PASSWORD:-polymarket_app_dev}
+      KALSHI_BI_PASSWORD: ${KALSHI_BI_PASSWORD:-kalshi_bi_dev}
+      POLYMARKET_BI_PASSWORD: ${POLYMARKET_BI_PASSWORD:-polymarket_bi_dev}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      # Local-only connection for DBeaver/DataGrip; never published to the LAN.
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d kalshi && pg_isready -U postgres -d polymarket"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  app:
+    build:
+      context: .
+    restart: unless-stopped
+    environment:
+      KALSHI_DATABASE_URL: "postgresql://kalshi_app:${KALSHI_APP_PASSWORD:-kalshi_app_dev}@db:5432/kalshi"
+      POLYMARKET_DATABASE_URL: "postgresql://polymarket_app:${POLYMARKET_APP_PASSWORD:-polymarket_app_dev}@db:5432/polymarket"
+      API_KEY: ${API_KEY:-}
+      KALSHI_BASE_URL: ${KALSHI_BASE_URL:-https://external-api.kalshi.com/trade-api/v2}
+      POLYMARKET_GAMMA_URL: ${POLYMARKET_GAMMA_URL:-https://gamma-api.polymarket.com}
+      POLYMARKET_CLOB_URL: ${POLYMARKET_CLOB_URL:-https://clob.polymarket.com}
+      RESTRICTED_CAPTURE_ENABLED: ${RESTRICTED_CAPTURE_ENABLED:-false}
+      KALSHI_ACCESS_KEY_ID: ${KALSHI_ACCESS_KEY_ID:-}
+      KALSHI_PRIVATE_KEY_PEM_BASE64: ${KALSHI_PRIVATE_KEY_PEM_BASE64:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - evidence_data:/app/evidence
+
+  scheduler:
+    build:
+      context: .
+    command: ["python", "run_operational_scheduler.py"]
+    restart: unless-stopped
+    environment:
+      KALSHI_DATABASE_URL: "postgresql://kalshi_app:${KALSHI_APP_PASSWORD:-kalshi_app_dev}@db:5432/kalshi"
+      POLYMARKET_DATABASE_URL: "postgresql://polymarket_app:${POLYMARKET_APP_PASSWORD:-polymarket_app_dev}@db:5432/polymarket"
+      KALSHI_BASE_URL: ${KALSHI_BASE_URL:-https://external-api.kalshi.com/trade-api/v2}
+      POLYMARKET_GAMMA_URL: ${POLYMARKET_GAMMA_URL:-https://gamma-api.polymarket.com}
+      POLYMARKET_CLOB_URL: ${POLYMARKET_CLOB_URL:-https://clob.polymarket.com}
+      RESTRICTED_CAPTURE_ENABLED: ${RESTRICTED_CAPTURE_ENABLED:-false}
+      KALSHI_ACCESS_KEY_ID: ${KALSHI_ACCESS_KEY_ID:-}
+      KALSHI_PRIVATE_KEY_PEM_BASE64: ${KALSHI_PRIVATE_KEY_PEM_BASE64:-}
+      CAPTURE_INTERVAL_SECONDS: ${CAPTURE_INTERVAL_SECONDS:-30}
+      CAPTURE_MAX_TASKS: ${CAPTURE_MAX_TASKS:-1}
+      CONTRACT_SYNC_INTERVAL_SECONDS: ${CONTRACT_SYNC_INTERVAL_SECONDS:-86400}
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  evidence_data:

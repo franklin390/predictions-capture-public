@@ -1,0 +1,13 @@
+.git
+.env
+.venv
+venv
+__pycache__
+*.py[cod]
+.pytest_cache
+evidence
+!capture/evidence
+!capture/evidence/**
+postgres_data
+tests/__pycache__
+tools/__pycache__
