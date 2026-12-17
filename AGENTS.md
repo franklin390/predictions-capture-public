@@ -12,3 +12,7 @@ Add or update tests for behavior changes. The preferred validation is
 `docker compose run --rm app python -m pytest -q`. Record durable architectural
 decisions in `docs/adr/` and user-visible changes in `CHANGELOG.md`. Keep
 credentials in `.env` and never commit secrets or generated evidence.
+
+Analysing the captured data, rather than changing the project, is a different
+job: follow `docs/agent-data-guide.md`. Use the read-only `_bi` database roles
+only, never read `.env`, and say which days of data support every statement.

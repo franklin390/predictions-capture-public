@@ -1,0 +1,6 @@
+# Files executed or parsed inside Linux containers must keep LF line endings
+# even when checked out on Windows with core.autocrlf=true. A stray CR breaks
+# the "#!/bin/sh" shebang and psql meta-commands such as \i.
+*.sh   text eol=lf
+*.sql  text eol=lf
+*.psql text eol=lf

@@ -1,68 +1,82 @@
 # Predictions Capture
 
-Um observatório de dados das APIs da Kalshi e da Polymarket. O projeto coleta
-respostas HTTP de leitura, preserva os dados recebidos no PostgreSQL e oferece
-ferramentas para explorá-los, identificar termos configurados e gerar pacotes
-para análise posterior.
+Predictions Capture is an experimental data observatory for the Kalshi and
+Polymarket APIs. It collects responses from read-only HTTP endpoints, preserves
+them in PostgreSQL, and provides tools to explore the data, flag configured
+terms, and create packages for later review.
 
-O projeto é experimental. Não envia ordens, não movimenta fundos e não oferece
-uma plataforma de negociação. Sua classificação é baseada em regras simples e
-deve ser revisada por pessoas; os rótulos não são decisões jurídicas.
+The project does not place orders, move funds, or provide a trading platform.
+Its classifications use simple rules and require human review; they are not
+legal determinations.
 
-## Como funciona
+## How it works
 
 ```text
-APIs de leitura → respostas preservadas → projeções → detecção → evidências
-                         ↓                                ↓
-                   PostgreSQL                     API e dashboard locais
+Read-only APIs → preserved responses → projections → detection → evidence
+                         ↓                              ↓
+                    PostgreSQL                 local API and dashboard
 ```
 
-- **Coleta:** o scheduler executa tarefas limitadas, com paginação e checkpoints
-  persistidos. O inventário distingue endpoints documentados dos que estão
-  prontos e dos que já produziram respostas bem-sucedidas.
-- **Preservação:** `raw.endpoint_responses` guarda o corpo recebido, metadados,
-  status, horários e hash; respostas JSON válidas também ficam em JSONB.
-- **Projeção:** registros compatíveis alimentam tabelas por domínio, como
-  `raw.markets` e `raw.events`, sem substituir a resposta preservada.
-- **Detecção:** `jurisdictions.yaml` define exemplos de entidades e categorias.
-  Correspondências são candidatas à revisão, não prova de irregularidade.
-- **Evidências:** um processo separado cria pacotes a partir dos dados locais.
-  O hash ajuda a detectar alterações quando comparado com referência confiável;
-  ele não comprova autoria, veracidade, horário independente ou validade jurídica.
+- **Capture:** The scheduler runs bounded tasks with pagination and persistent
+  checkpoints. The inventory distinguishes documented endpoints from those
+  ready to run and those that have returned successful responses.
+- **Preservation:** `raw.endpoint_responses` stores the response body,
+  metadata, status, timestamps, and a hash. Valid JSON is also stored as JSONB.
+- **Projection:** Compatible records populate domain tables such as
+  `raw.markets` and `raw.events` without replacing the preserved response.
+- **Detection:** `jurisdictions.yaml` contains example entities and categories.
+  Matches are candidates for review, not proof of wrongdoing.
+- **Evidence:** A separate process creates packages from local data. A hash can
+  help detect changes when compared with a trusted reference; it does not
+  establish authorship, truth, an independent timestamp, or legal validity.
 
-Os bancos lógicos `kalshi` e `polymarket` são separados. Leituras financeiras,
-de conta, perfil e identidade são restritas e ficam desabilitadas por padrão;
-se habilitadas por um operador autorizado, são armazenadas em `restricted_raw`,
-sem acesso pelo papel BI padrão. Sua utilização exige governança específica.
-Detecção, evidências e dashboard leem dados capturados localmente.
+Kalshi and Polymarket have separate logical databases, `kalshi` and
+`polymarket`. Financial, account, profile, and identity reads are restricted
+and disabled by default. If enabled by an authorized operator, their data is
+stored in `restricted_raw`, which the standard BI roles cannot access. These
+reads require appropriate governance. Detection, evidence generation, and the
+dashboard use locally captured data.
 
-## Começando com Docker
+## Getting started with Docker
 
-Requisitos: Docker, Docker Compose e uma cópia deste repositório. No diretório
-do projeto, copie `.env.example` para `.env` e escolha senhas locais próprias
-antes da primeira criação dos volumes:
+You need Docker, Docker Compose, and a copy of this repository. From the project
+directory, copy the example environment file:
 
 ```bash
 cp .env.example .env
+```
+
+In PowerShell, use `Copy-Item .env.example .env` instead.
+
+Before starting the services for the first time, edit `.env` and replace the
+five example database passwords with your own. Use long, random alphanumeric
+passwords; replace each password placeholder consistently, including where it
+appears in a database URL. These passwords are used when the database volume is
+first initialized. Leave `RESTRICTED_CAPTURE_ENABLED` disabled to capture public
+data only. Public capture does not require API credentials.
+
+Start the services and check their status:
+
+```bash
 docker compose up --build -d
 docker compose ps
 docker compose logs -f scheduler
 ```
 
-No PowerShell, copie com `Copy-Item .env.example .env`. Deixe
-`RESTRICTED_CAPTURE_ENABLED` desabilitado para coletar apenas dados públicos.
-Não compartilhe o arquivo `.env` nem pacotes de evidência gerados.
+Press `Ctrl+C` to stop following the logs; the services will keep running. Open
+the dashboard at [http://127.0.0.1:8000](http://127.0.0.1:8000). The scheduler
+captures and projects data in bounded cycles. Results can take time to appear
+and may be empty or incomplete because of network conditions, provider
+availability, or endpoint requirements. By default, the API and database are
+exposed only on the local host.
 
-O painel está em [http://127.0.0.1:8000](http://127.0.0.1:8000). O scheduler
-coleta e projeta dados em ciclos limitados. Resultados podem demorar, estar
-vazios ou incompletos devido à rede, disponibilidade dos provedores ou
-requisitos de cada endpoint. API e banco são expostos somente no host local.
+The collector builds a history from what it observes while running; a fresh
+installation does not include the historical data used in the articles. Capture
+can have gaps, and an endpoint's presence in the inventory does not guarantee
+that it has been successfully captured.
 
-Ao atualizar uma instalação existente, revise a [reconstrução em banco
-separado](docs/reconstrucao.md) e as migrações 005 e 006. O reprocessamento no
-volume antigo pode duplicar projeções; preserve a origem até validar o destino.
-
-Depois que houver dados capturados, execute:
+Once data has been captured, you can run projection, detection, and evidence
+generation explicitly:
 
 ```bash
 docker compose run --rm app python run_projection.py
@@ -70,31 +84,44 @@ docker compose run --rm app python run_detection.py --jurisdiction BR
 docker compose run --rm app python run_evidence.py --out-dir /app/evidence
 ```
 
-A projeção também é executada pelo scheduler. O volume de evidências é
-compartilhado pelos contêineres da aplicação. Para listar os arquivos:
+The scheduler also runs projection. Detection may find no matches, in which
+case evidence generation may produce no packages. The evidence volume is shared
+by the application containers. To list generated files:
 
 ```bash
 docker compose run --rm app python -c "from pathlib import Path; [print(p) for p in Path('/app/evidence').rglob('*') if p.is_file()]"
 ```
 
-Para interromper os serviços preservando os volumes, use `docker compose down`.
-A opção `-v` descarta os volumes e seus dados.
+Do not share or commit `.env` or generated evidence packages. To stop the
+services while keeping their volumes, run `docker compose down`. Adding `-v`
+deletes the volumes and their data.
 
-## Explorando os dados
+If you are upgrading an existing installation, review the [separate-database
+rebuild guide](docs/reconstrucao.md) (in Portuguese) and migrations 005 and 006.
+Reprocessing the old volume can duplicate projections; preserve the source
+until you have validated the destination.
 
-Conecte ao banco de uma fonte com `docker compose exec db psql -U postgres -d kalshi`
-(ou `-d polymarket`) e consulte as respostas realmente recebidas:
+## Exploring the data
+
+Connect to a source database using its read-only BI role:
+
+```bash
+docker compose exec db psql -U kalshi_bi -d kalshi
+```
+
+For Polymarket, use `-U polymarket_bi -d polymarket`. To see the successful
+responses actually stored in that database, run:
 
 ```sql
-SELECT endpoint_key, count(*) AS respostas_2xx, max(_stored_at) AS ultima
+SELECT endpoint_key, count(*) AS responses_2xx, max(_stored_at) AS last_stored_at
 FROM raw.endpoint_responses
 WHERE http_status BETWEEN 200 AND 299
 GROUP BY endpoint_key
-ORDER BY respostas_2xx DESC;
+ORDER BY responses_2xx DESC;
 ```
 
-Essa contagem se refere a respostas HTTP, não a mercados únicos. Para consultar
-os candidatos detectados, em cada banco:
+This counts HTTP responses, not unique markets. To inspect the latest detected
+candidates in either database:
 
 ```sql
 WITH latest AS (
@@ -110,34 +137,42 @@ ORDER BY detected_at DESC, _id DESC
 LIMIT 20;
 ```
 
-O painel, `/api/summary`, `/api/detections` e `/api/evidence` consultam os
-dados locais. Configure `API_KEY` para exigir `X-API-Key` em `/api/*`: trata-se
-de uma chave compartilhada simples; o painel e `/health` continuam sem essa
-proteção. A configuração local não constitui implantação de produção.
+Type `\q` to exit `psql`. The [agent data guide](docs/agent-data-guide.md)
+explains the read-only roles, database layout, and common interpretation traps.
 
-O [tutorial em português](docs/publicacao/artigo-medium.md) mostra mais
-exemplos e cuidados na interpretação. O [manifesto de endpoints](docs/endpoint-manifest.md)
-é a referência versionada da superfície documentada; estar no manifesto não
-garante execução ou cobertura real. Veja também a [documentação](docs/README.md)
-e as [decisões de arquitetura](docs/adr/README.md).
+The dashboard and `/api/summary`, `/api/detections`, and `/api/evidence` read
+local data. Set `API_KEY` to require the `X-API-Key` header on `/api/*`. This is
+a simple shared key; the dashboard and `/health` remain unprotected. The local
+configuration is not a production deployment.
 
-## Testes
+## Learn more
+
+- [Five-part article series in English](docs/publicacao/en/part-1-what-the-market-thought.md)
+  and [Portuguese](docs/publicacao/pt/parte-1-o-que-o-mercado-achava.md).
+- [Portuguese tutorial](docs/publicacao/artigo-medium.md), with additional
+  examples and guidance on interpreting results.
+- [Endpoint manifest](docs/endpoint-manifest.md), the versioned reference for
+  the documented Kalshi surface. An inventory entry does not guarantee
+  execution or real-world coverage.
+- [Documentation index](docs/README.md) and [architecture decision records](docs/adr/README.md).
+
+## Tests
 
 ```bash
 docker compose run --rm app python -m pytest -q
 ```
 
-Para incluir os testes de integração com PostgreSQL, execute no host:
+To include PostgreSQL integration tests, run this command on the host:
 
 ```bash
 python tools/run_integration_tests.py
 ```
 
-O comando cria um projeto Compose temporário com nome aleatório e bancos
-próprios, valida uma marca exclusiva antes de gravar e remove os volumes desse
-projeto ao terminar. Não use os testes de integração com bancos existentes.
+It creates a temporary Compose project with a random name and its own databases,
+checks a unique marker before writing, and removes that project's volumes when
+finished. Do not run the integration tests against existing databases.
 
-## Licença
+## License
 
-Licenciado sob a [licença MIT](LICENSE). Copyright © 2026 Franklin Ferreira.
-Para citar o projeto, consulte [CITATION.cff](CITATION.cff).
+Licensed under the [MIT License](LICENSE). Copyright © 2026 Franklin Ferreira.
+To cite this project, see [CITATION.cff](CITATION.cff).

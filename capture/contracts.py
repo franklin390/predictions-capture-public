@@ -152,7 +152,7 @@ def polymarket_documentation_index_contract(index_text: str, index_url: str) -> 
 
     documents = sorted({
         url for url in re.findall(r"\[[^\]]+\]\((https://docs\.polymarket\.com/[^)]+)\)", index_text)
-        if "/api-reference/" in url
+        if urlparse(url).path.startswith("/api-reference/") and urlparse(url).path.endswith(".md")
     })
     return EndpointContract(
         endpoint_key="polymarket:documentation:index", host="docs.polymarket.com", method="GET",
